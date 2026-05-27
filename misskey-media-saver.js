@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Misskey Media Saver 1.0
-// @namespace    [http://tampermonkey.net/](http://tampermonkey.net/)
+// @namespace    http://tampermonkey.net/
 // @version      1.0
 // @description  画像のチェックボックス一括保存
 // @match        https://misskey.io/*
