@@ -1,0 +1,578 @@
+// ==UserScript==
+// @name         Baraag Media Saver 1.0
+// @namespace    http://tampermonkey.net/
+// @version      1.0
+// @description  /media 一括保存 + 通常ページ Saveボタン + Spoiler自動解除
+// @match        https://baraag.net/*
+// @grant        GM_download
+// ==/UserScript==
+
+(function () {
+    'use strict';
+
+    const APP_TITLE = 'Baraag Media Saver';
+    const MAX_CONCURRENT_DOWNLOADS = 3;
+    const DOWNLOAD_RETRY_DELAY_MS = 100;
+
+    /********************************************************
+     * Logger
+     ********************************************************/
+    function log(...args) {
+        console.log(`[${APP_TITLE}]`, ...args);
+    }
+
+    /********************************************************
+     * URL監視（SPA対応）
+     ********************************************************/
+    let currentUrl = location.href;
+
+    function observeUrlChange(callback) {
+
+        const pushState = history.pushState;
+        const replaceState = history.replaceState;
+
+        history.pushState = function () {
+            pushState.apply(this, arguments);
+            window.dispatchEvent(new Event('locationchange'));
+        };
+
+        history.replaceState = function () {
+            replaceState.apply(this, arguments);
+            window.dispatchEvent(new Event('locationchange'));
+        };
+
+        window.addEventListener('popstate', () => {
+            window.dispatchEvent(new Event('locationchange'));
+        });
+
+        window.addEventListener('locationchange', () => {
+            if (currentUrl !== location.href) {
+                currentUrl = location.href;
+                log('URL Changed:', currentUrl);
+
+                setTimeout(() => {
+                    callback();
+                }, 300);
+            }
+        });
+    }
+
+    /********************************************************
+     * 判定
+     ********************************************************/
+    function isMediaPage() {
+        return /^\/@[^\/]+\/media$/.test(location.pathname);
+    }
+
+    /********************************************************
+     * 日付
+     ********************************************************/
+    function formatDate(dateStr) {
+
+        const d = new Date(dateStr);
+
+        if (isNaN(d)) return 'unknown-date';
+
+        const yyyy = d.getFullYear();
+        const mm = String(d.getMonth() + 1).padStart(2, '0');
+        const dd = String(d.getDate()).padStart(2, '0');
+
+        return `${yyyy}-${mm}-${dd}`;
+    }
+
+    /********************************************************
+     * mediaページ username
+     ********************************************************/
+    function getUsername() {
+        const m = location.pathname.match(/^\/@([^\/]+)\/media$/);
+        return m ? m[1] : 'unknown';
+    }
+
+    /********************************************************
+     * status ID
+     ********************************************************/
+    function getStatusId(url) {
+
+        if (!url) return null;
+
+        if (url.includes('media.baraag.net')) {
+            const m = url.match(/media_attachments\/files\/(\d+)\/original\//);
+            return m ? m[1] : null;
+        }
+
+        const m = url.match(/\/(\d+)$/);
+        return m ? m[1] : null;
+    }
+
+    /********************************************************
+     * 投稿日取得
+     ********************************************************/
+    async function getPostDate(id) {
+
+        if (!id) return 'unknown-date';
+
+        try {
+
+            const res = await fetch(`https://baraag.net/api/v1/statuses/${id}`);
+            const json = await res.json();
+
+            if (json?.created_at) {
+                return formatDate(json.created_at);
+            }
+
+        } catch (e) {
+            log(e);
+        }
+
+        return 'unknown-date';
+    }
+
+    /********************************************************
+     * /media チェックボックス
+     ********************************************************/
+    function addCheckboxes() {
+
+        if (!isMediaPage()) return;
+
+        document.querySelectorAll('.media-gallery__item').forEach(item => {
+
+            if (item.dataset.chkDone) return;
+
+            const link = item.querySelector('.media-gallery__item-thumbnail');
+
+            if (!link) return;
+
+            item.dataset.chkDone = '1';
+
+            const cb = document.createElement('input');
+
+            cb.type = 'checkbox';
+            cb.className = 'baraag-check';
+
+            cb.style.position = 'absolute';
+            cb.style.top = '6px';
+            cb.style.right = '6px';
+            cb.style.transform = 'scale(1.2)';
+            cb.style.zIndex = '99999';
+
+            item.style.position = 'relative';
+
+            item.appendChild(cb);
+        });
+    }
+
+    /********************************************************
+     * /media 全ON/OFF
+     ********************************************************/
+    function setAll(state) {
+
+        document.querySelectorAll('.baraag-check')
+            .forEach(cb => cb.checked = state);
+    }
+
+    /********************************************************
+     * ダウンロード制御
+     ********************************************************/
+    function createDownloadQueue(limit) {
+        let active = 0;
+        const queue = [];
+
+        function next() {
+            if (active >= limit) return;
+
+            const task = queue.shift();
+            if (!task) return;
+
+            active++;
+
+            Promise.resolve()
+                .then(task)
+                .catch(() => {})
+                .finally(() => {
+                    active--;
+                    setTimeout(next, DOWNLOAD_RETRY_DELAY_MS);
+                });
+        }
+
+        return function enqueue(task) {
+            queue.push(task);
+            next();
+        };
+    }
+
+    const enqueueDownload = createDownloadQueue(MAX_CONCURRENT_DOWNLOADS);
+
+    function downloadByGM(url, name) {
+        return new Promise((resolve, reject) => {
+            try {
+                GM_download({
+                    url,
+                    name,
+                    onload: resolve,
+                    onerror: reject,
+                    ontimeout: reject
+                });
+            } catch (e) {
+                reject(e);
+            }
+        });
+    }
+
+    /********************************************************
+     * /media DL
+     ********************************************************/
+    async function downloadChecked() {
+
+        const username = getUsername();
+
+        const items = [...document.querySelectorAll('.media-gallery__item')];
+
+        for (const item of items) {
+
+            const article = item.closest('article');
+            const imageId = article?.dataset.id || 'unknown-post';
+
+            const cb = item.querySelector('.baraag-check');
+
+            if (!cb?.checked) continue;
+
+            const link = item.querySelector('.media-gallery__item-thumbnail');
+
+            if (!link) continue;
+
+            const img = link.querySelector('img');
+
+            if (!img?.src) continue;
+
+            try {
+                const url = img.src
+                .replace('/small/', '/original/')
+                .replace(/\/static\/[^/]+\//, '/');
+
+                const file = url.split('/').pop();
+
+                const statusId = getStatusId(link.href);
+                const date = await getPostDate(statusId);
+
+                const ext = file.match(/\.[^.]+$/)?.[0] || '';
+
+                const filename =
+                      `${username}_${date}_${imageId}${ext}`;
+
+                enqueueDownload(() => downloadByGM(url, filename));
+
+            } catch (e) {
+                log('download error', e);
+            }
+        }
+    }
+
+    /********************************************************
+     * 通常ページ Saveボタン
+     ********************************************************/
+    function addSaveButtons() {
+
+        if (isMediaPage()) return;
+
+        document.querySelectorAll('img').forEach(img => {
+
+            if (img.dataset.saveDone) return;
+
+            if (!img.src.includes('media_attachments')) return;
+
+            img.dataset.saveDone = '1';
+
+            const article = img.closest('article');
+
+            let username = 'unknown';
+            let datetime = 'unknown-date';
+            let postId = 'unknown-post';
+
+            if (article) {
+
+                const account = article.querySelector('.display-name__account');
+                const time = article.querySelector('time');
+
+                postId = article.dataset.id || 'unknown-post';
+
+                if (account) {
+                    username = account.textContent
+                        .trim()
+                        .replace('@', '')
+                        .replace(/[\\/:*?"<>|]/g, '_');
+                }
+
+                if (time) {
+                    datetime = formatDate(time.getAttribute('datetime'));
+                }
+            }
+
+            const link = img.closest('a');
+
+            const imageUrl = link?.href || img.src;
+
+            const ext =
+                  (imageUrl.match(/\.(jpg|jpeg|png|gif|webp)/i) || ['jpg'])[1];
+
+            const imageId =
+                  (img.src.match(/media_attachments\/files\/([^/]+(?:\/[^/]+)*)\/small\//) || [])[1]?.replace(/\//g, '');
+
+            const filename =
+                  `${username}_${datetime}_${imageId}.${ext}`;
+
+            const btn = document.createElement('button');
+
+            btn.textContent = 'Save';
+
+            btn.style.position = 'absolute';
+            btn.style.top = '6px';
+            btn.style.left = '6px';
+            btn.style.zIndex = '99999';
+
+            btn.style.background = 'rgba(0,0,0,0.5)';
+            btn.style.color = '#fff';
+            btn.style.border = 'none';
+            btn.style.padding = '6px 10px';
+            btn.style.borderRadius = '5px';
+            btn.style.cursor = 'pointer';
+            btn.style.fontSize = '12px';
+
+            btn.onclick = (e) => {
+
+                e.preventDefault();
+                e.stopPropagation();
+
+                enqueueDownload(() => downloadByGM(imageUrl, filename));
+            };
+
+            const wrapper = img.parentElement;
+
+            if (!wrapper) return;
+
+            wrapper.style.position = 'relative';
+
+            wrapper.appendChild(btn);
+        });
+    }
+
+    /********************************************************
+     * Spoiler解除
+     ********************************************************/
+    function revealSpoiler() {
+
+        if (isMediaPage()) {
+
+            document.querySelectorAll('.media-gallery__item').forEach(item => {
+
+                if (item.dataset.SpoilerDone) return;
+
+                const overlay = item.querySelector('.media-gallery__item__overlay');
+
+                if (!overlay) return;
+
+                const link = item.querySelector('.media-gallery__item-thumbnail');
+
+                if (!link) return;
+
+                item.dataset.SpoilerDone = '1';
+
+                link.click();
+            });
+
+        } else {
+
+            document.querySelectorAll('.spoiler-button__overlay')
+                .forEach(btn => {
+
+                btn.click();
+
+                setTimeout(() => {
+                    btn.remove();
+                }, 50);
+            });
+        }
+    }
+
+    /********************************************************
+     * UI
+     ********************************************************/
+    let uiCreated = false;
+
+    function createUI() {
+
+        if (uiCreated) return;
+
+        uiCreated = true;
+
+        const win = document.createElement('div');
+        win.id = 'baraag-tools-window';
+        Object.assign(win.style, {
+            position: 'fixed',
+            right: '20px',
+            bottom: '20px',
+            zIndex: '999999',
+            width: '180px',
+            background: '#2c5ead50',
+            backdropFilter: 'blur(6px)',
+            border: '1px solid rgba(255,255,255,0.15)',
+            borderRadius: '10px',
+            boxShadow: '0 6px 20px rgba(0,0,0,0.4)',
+            overflow: 'hidden',
+            fontFamily: 'sans-serif',
+            fontSize: '12px',
+            fontWeight: 'bold'
+        });
+        document.body.appendChild(win);
+
+        const header = document.createElement('div');
+        Object.assign(header.style, {
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            padding: '6px 8px',
+            color: '#fff',
+            background: '#1591dca0',
+            cursor: 'grab',
+            userSelect: 'none'
+        });
+        const title = document.createElement('div');
+        title.textContent = APP_TITLE;
+        header.appendChild(title);
+
+        win.appendChild(header);
+
+        const body = document.createElement('div');
+        Object.assign(body.style, {
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '6px',
+            padding: '8px'
+        });
+        body.innerHTML = `
+            <button id="on">All Check On</button>
+            <button id="off">All Check Off</button>
+            <button id="dl">Download</button>
+        `;
+        body.querySelectorAll('button').forEach(b => {
+            Object.assign(b.style, {
+                padding: '8px 10px',
+                border: 'none',
+                borderRadius: '6px',
+                cursor: 'pointer',
+                background: '#4bb8faa0',
+                color: '#fff'
+            });
+        });
+
+        win.appendChild(body);
+
+        body.querySelector('#on').onclick =
+            () => setAll(true);
+
+        body.querySelector('#off').onclick =
+            () => setAll(false);
+
+        body.querySelector('#dl').onclick =
+            () => downloadChecked();
+
+        /**********************
+         * Drag
+         **********************/
+        let dragging = false;
+        let offsetX = 0;
+        let offsetY = 0;
+
+        header.addEventListener('mousedown', (e) => {
+
+            dragging = true;
+
+            const rect = win.getBoundingClientRect();
+
+            offsetX = e.clientX - rect.left;
+            offsetY = e.clientY - rect.top;
+        });
+
+        document.addEventListener('mousemove', (e) => {
+
+            if (!dragging) return;
+
+            win.style.left =
+                `${e.clientX - offsetX}px`;
+
+            win.style.top =
+                `${e.clientY - offsetY}px`;
+
+            win.style.right = 'auto';
+            win.style.bottom = 'auto';
+        });
+
+        document.addEventListener('mouseup', () => {
+            dragging = false;
+        });
+    }
+
+    function updateUIVisibility() {
+
+        const ui = document.getElementById('baraag-tools-window');
+
+        if (!ui) return;
+
+        ui.style.display = isMediaPage()
+            ? 'block'
+        : 'none';
+    }
+
+    /********************************************************
+     * observer
+     ********************************************************/
+    let observer = null;
+
+    function startObserver() {
+
+        if (observer) {
+            observer.disconnect();
+        }
+
+        observer = new MutationObserver(() => {
+            run();
+        });
+
+        observer.observe(document.body, {
+            childList: true,
+            subtree: true
+        });
+
+        log('Observer Started');
+    }
+
+    /********************************************************
+     * 実行
+     ********************************************************/
+    function run() {
+        createUI();
+        updateUIVisibility();
+        addCheckboxes();
+        addSaveButtons();
+        revealSpoiler();
+    }
+
+    /********************************************************
+     * 初期化
+     ********************************************************/
+    function initialize() {
+        log('Initialize');
+        run();
+        startObserver();
+    }
+
+    initialize();
+
+    /********************************************************
+     * URL変更検知
+     ********************************************************/
+    observeUrlChange(() => {
+        log('Reinitialize');
+        initialize();
+    });
+
+})();
