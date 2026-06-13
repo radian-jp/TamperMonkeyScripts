@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Baraag Media Saver 1.2
+// @name         Baraag Media Saver 1.3
 // @namespace    http://tampermonkey.net/
-// @version      1.2
+// @version      1.3
 // @description  メディア保存 + Spoiler自動解除
 // @match        https://baraag.net/*
 // @grant        GM_download
@@ -276,15 +276,22 @@
             const link = item.querySelector('.media-gallery__item-thumbnail');
             if (!link) continue;
 
-            const img = link.querySelector('img');
-            if (!img?.src) continue;
-
             try {
-                const url = img.src
-                .replace('/small/', '/original/')
-                .replace(/\/static\/[^/]+\//, '/');
+                // 動画または画像のURL取得
+                const video = link.querySelector('video');
+                let url;
 
-                const file = url.split('/').pop();
+                if (video) {
+                    url = video.src;
+                } else {
+                    const img = link.querySelector('img');
+                    if (!img?.src) continue;
+                    url = img.src
+                        .replace('/small/', '/original/')
+                        .replace(/\/static\/[^/]+\//, '/');
+                }
+
+                const file = url.split('/').pop().split('?')[0];
 
                 const statusId = getStatusId(link.href);
                 const date = await getPostDate(statusId);
