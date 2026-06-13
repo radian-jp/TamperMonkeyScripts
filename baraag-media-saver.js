@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Baraag Media Saver 1.0
+// @name         Baraag Media Saver 1.1
 // @namespace    http://tampermonkey.net/
-// @version      1.0
-// @description  /media ˆêŠ‡•Û‘¶ + ’Êíƒy[ƒW Saveƒ{ƒ^ƒ“ + SpoilerŽ©“®‰ðœ
+// @version      1.1
+// @description  ãƒ¡ãƒ‡ã‚£ã‚¢ä¿å­˜ + Spoilerè‡ªå‹•è§£é™¤
 // @match        https://baraag.net/*
 // @grant        GM_download
 // ==/UserScript==
@@ -13,6 +13,7 @@
     const APP_TITLE = 'Baraag Media Saver';
     const MAX_CONCURRENT_DOWNLOADS = 3;
     const DOWNLOAD_RETRY_DELAY_MS = 100;
+    let progressBar, progressLabel;
 
     /********************************************************
      * Logger
@@ -22,7 +23,7 @@
     }
 
     /********************************************************
-     * URLŠÄŽ‹iSPA‘Î‰žj
+     * URLç›£è¦–ï¼ˆSPAå¯¾å¿œï¼‰
      ********************************************************/
     let currentUrl = location.href;
 
@@ -58,14 +59,14 @@
     }
 
     /********************************************************
-     * ”»’è
+     * åˆ¤å®š
      ********************************************************/
     function isMediaPage() {
         return /^\/@[^\/]+\/media$/.test(location.pathname);
     }
 
     /********************************************************
-     * “ú•t
+     * æ—¥ä»˜
      ********************************************************/
     function formatDate(dateStr) {
 
@@ -81,7 +82,7 @@
     }
 
     /********************************************************
-     * mediaƒy[ƒW username
+     * mediaãƒšãƒ¼ã‚¸ username
      ********************************************************/
     function getUsername() {
         const m = location.pathname.match(/^\/@([^\/]+)\/media$/);
@@ -105,7 +106,7 @@
     }
 
     /********************************************************
-     * “Še“úŽæ“¾
+     * æŠ•ç¨¿æ—¥å–å¾—
      ********************************************************/
     async function getPostDate(id) {
 
@@ -128,7 +129,7 @@
     }
 
     /********************************************************
-     * /media ƒ`ƒFƒbƒNƒ{ƒbƒNƒX
+     * /media ãƒã‚§ãƒƒã‚¯ãƒœãƒƒã‚¯ã‚¹
      ********************************************************/
     function addCheckboxes() {
 
@@ -162,7 +163,7 @@
     }
 
     /********************************************************
-     * /media ‘SON/OFF
+     * /media å…¨ON/OFF
      ********************************************************/
     function setAll(state) {
 
@@ -171,7 +172,7 @@
     }
 
     /********************************************************
-     * ƒ_ƒEƒ“ƒ[ƒh§Œä
+     * ãƒ€ã‚¦ãƒ³ãƒ­ãƒ¼ãƒ‰åˆ¶å¾¡
      ********************************************************/
     function createDownloadQueue(limit) {
         let active = 0;
@@ -226,22 +227,35 @@
         const username = getUsername();
 
         const items = [...document.querySelectorAll('.media-gallery__item')];
+        const targetItems = items.filter(item => item.querySelector('.baraag-check')?.checked);
+        
+        if (!targetItems.length) {
+            alert('ãƒ¡ãƒ‡ã‚£ã‚¢ãŒé¸æŠžã•ã‚Œã¦ã„ã¾ã›ã‚“');
+            return;
+        }
 
-        for (const item of items) {
+        const totalCount = targetItems.length;
+        let completedCount = 0;
+
+        // é€²æ—è¡¨ç¤ºæ›´æ–°é–¢æ•°
+        const updateProgress = (isDone = false) => {
+            const percentage = (completedCount / totalCount) * 100;
+            document.getElementById('baraag-progress-fill').style.width = `${percentage}%`;
+            progressLabel.textContent = isDone 
+                ? `Completed (${completedCount}/${totalCount})` 
+                : `Downloading... (${completedCount}/${totalCount})`;
+        };
+
+        updateProgress();
+
+        for (const item of targetItems) {
 
             const article = item.closest('article');
             const imageId = article?.dataset.id || 'unknown-post';
-
-            const cb = item.querySelector('.baraag-check');
-
-            if (!cb?.checked) continue;
-
             const link = item.querySelector('.media-gallery__item-thumbnail');
-
             if (!link) continue;
 
             const img = link.querySelector('img');
-
             if (!img?.src) continue;
 
             try {
@@ -259,7 +273,11 @@
                 const filename =
                       `${username}_${date}_${imageId}${ext}`;
 
-                enqueueDownload(() => downloadByGM(url, filename));
+                enqueueDownload(async () => {
+                    await downloadByGM(url, filename);
+                    completedCount++;
+                    updateProgress(completedCount === totalCount);
+                });
 
             } catch (e) {
                 log('download error', e);
@@ -268,7 +286,7 @@
     }
 
     /********************************************************
-     * ’Êíƒy[ƒW Saveƒ{ƒ^ƒ“
+     * é€šå¸¸ãƒšãƒ¼ã‚¸ Saveãƒœã‚¿ãƒ³
      ********************************************************/
     function addSaveButtons() {
 
@@ -356,7 +374,7 @@
     }
 
     /********************************************************
-     * Spoiler‰ðœ
+     * Spoilerè§£é™¤
      ********************************************************/
     function revealSpoiler() {
 
@@ -466,6 +484,28 @@
 
         win.appendChild(body);
 
+        // ãƒ—ãƒ­ã‚°ãƒ¬ã‚¹ãƒãƒ¼UIã®ç”Ÿæˆ
+        const progressContainer = document.createElement('div');
+        Object.assign(progressContainer.style, { padding: '0 8px 8px 8px' });
+        progressLabel = document.createElement('div');
+        progressLabel.style.marginBottom = '4px';
+        progressLabel.textContent = ''; // åˆæœŸçŠ¶æ…‹ã¯æ–‡å­—ç„¡ã—
+        progressBar = document.createElement('div');
+        Object.assign(progressBar.style, {
+            width: '100%',
+            height: '8px',
+            background: '#fff3',
+            borderRadius: '4px',
+            overflow: 'hidden'
+        });
+        const progressFill = document.createElement('div');
+        progressFill.id = 'baraag-progress-fill';
+        Object.assign(progressFill.style, { width: '0%', height: '100%', background: '#4bb8fa' });
+        progressBar.appendChild(progressFill);
+        progressContainer.appendChild(progressLabel);
+        progressContainer.appendChild(progressBar);
+        win.appendChild(progressContainer);
+        
         body.querySelector('#on').onclick =
             () => setAll(true);
 
@@ -546,7 +586,7 @@
     }
 
     /********************************************************
-     * ŽÀs
+     * å®Ÿè¡Œ
      ********************************************************/
     function run() {
         createUI();
@@ -557,7 +597,7 @@
     }
 
     /********************************************************
-     * ‰Šú‰»
+     * åˆæœŸåŒ–
      ********************************************************/
     function initialize() {
         log('Initialize');
@@ -568,7 +608,7 @@
     initialize();
 
     /********************************************************
-     * URL•ÏXŒŸ’m
+     * URLå¤‰æ›´æ¤œçŸ¥
      ********************************************************/
     observeUrlChange(() => {
         log('Reinitialize');
