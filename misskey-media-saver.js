@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Misskey Media Saver 1.1
+// @name         Misskey Media Saver 1.2
 // @namespace    http://tampermonkey.net/
-// @version      1.1
-// @description  画像のチェックボックス一括保存
+// @version      1.2
+// @description  メディアのチェックボックス一括保存
 // @match        https://misskey.io/*
 // @match        https://sushi.ski/*
 // @match        https://misskey.design/*
@@ -199,7 +199,7 @@
 
     async function saveBlob(url, filename) {
         const res = await fetch(url);
-        if (!res.ok) throw new Error('IMAGE FETCH ERROR');
+        if (!res.ok) throw new Error('FETCH ERROR');
         const blob = await res.blob();
         const blobUrl = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -239,11 +239,11 @@
     async function downloadChecked() {
         const noteIds = [...checkedNotes.keys()];
         if (!noteIds.length) {
-            alert('画像が選択されていません');
+            alert('メディアが選択されていません');
             return;
         }
 
-        // ダウンロード対象の画像をカウント
+        // ダウンロード対象をカウント
         let targetFiles = [];
         for (const [noteId, urls] of checkedNotes.entries()) {
             targetFiles.push(...urls);
@@ -277,13 +277,17 @@
                 const dd = String(postDate.getDate()).padStart(2, '0');
                 const formattedDate = `${yyyy}-${mm}-${dd}`;
 
-                let imageCounter = 0;
+                let mediaCounter = 0;
 
                 for (let i = 0; i < files.length; i++) {
                     const f = files[i];
-                    if (!f.type?.startsWith('image/')) continue;
+                    
+                    // imageまたはvideoを対象にする
+                    const isImage = f.type?.startsWith('image/');
+                    const isVideo = f.type?.startsWith('video/');
+                    if (!isImage && !isVideo) continue;
 
-                    imageCounter++;
+                    mediaCounter++;
 
                     const isChecked = allowedUrls.some(src =>
                         (f.url && src.includes(f.url)) ||
@@ -295,7 +299,7 @@
                     if (!isChecked) continue;
 
                     const ext = (f.type.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
-                    const filename = `${authorName}_${formattedDate}_${noteId}_${imageCounter}.${ext}`;
+                    const filename = `${authorName}_${formattedDate}_${noteId}_${mediaCounter}.${ext}`;
 
                     // タスク実行時に完了数をカウントアップしUI更新
                     tasks.push(limit(async () => {
