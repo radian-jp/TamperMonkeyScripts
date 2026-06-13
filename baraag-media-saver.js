@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Baraag Media Saver 1.3
+// @name         Baraag Media Saver 1.4
 // @namespace    http://tampermonkey.net/
-// @version      1.3
+// @version      1.4
 // @description  メディア保存 + Spoiler自動解除
 // @match        https://baraag.net/*
 // @grant        GM_download
@@ -320,26 +320,42 @@
 
         if (isMediaPage()) return;
 
-        document.querySelectorAll('img').forEach(img => {
+        // 画像または動画のコンテナ要素を対象にする
+        const mediaContainers = document.querySelectorAll('.media-gallery__item');
 
-            if (img.dataset.saveDone) return;
+        mediaContainers.forEach(container => {
 
-            if (!img.src.includes('media_attachments')) return;
+            if (container.dataset.saveDone) return;
 
-            img.dataset.saveDone = '1';
+            // 動画か画像かを判定
+            const video = container.querySelector('video');
+            const img = container.querySelector('img');
+            const targetMedia = video || img;
 
-            const article = img.closest('article');
+            if (!targetMedia) return;
+
+            // URL取得ロジック
+            let mediaUrl = '';
+            if (video) {
+                mediaUrl = video.src;
+            } else if (img && img.src.includes('media_attachments')) {
+                mediaUrl = img.src
+                    .replace('/small/', '/original/')
+                    .replace(/\/static\/[^/]+\//, '/');
+            } else {
+                return;
+            }
+
+            container.dataset.saveDone = '1';
+
+            const article = container.closest('article');
 
             let username = 'unknown';
             let datetime = 'unknown-date';
-            let postId = 'unknown-post';
 
             if (article) {
-
                 const account = article.querySelector('.display-name__account');
                 const time = article.querySelector('time');
-
-                postId = article.dataset.id || 'unknown-post';
 
                 if (account) {
                     username = account.textContent
@@ -353,51 +369,38 @@
                 }
             }
 
-            const link = img.closest('a');
+            // ID抽出とファイル名生成
+            // files/以降の数値を抽出
+            const idMatch = mediaUrl.match(/files\/([^/]+(?:\/[^/]+)*)\/(original|small)\//);
+            const imageId = idMatch ? idMatch[1].replace(/\//g, '') : 'unknown-id';
+            const ext = mediaUrl.split('.').pop().split('?')[0] || 'jpg';
+            const filename = `${username}_${datetime}_${imageId}.${ext}`;
 
-            const imageUrl = link?.href || img.src;
-
-            const ext =
-                  (imageUrl.match(/\.(jpg|jpeg|png|gif|webp)/i) || ['jpg'])[1];
-
-            const imageId =
-                  (img.src.match(/media_attachments\/files\/([^/]+(?:\/[^/]+)*)\/small\//) || [])[1]?.replace(/\//g, '');
-
-            const filename =
-                  `${username}_${datetime}_${imageId}.${ext}`;
-
+            // ボタン作成
             const btn = document.createElement('button');
-
             btn.textContent = 'Save';
-
-            btn.style.position = 'absolute';
-            btn.style.top = '6px';
-            btn.style.left = '6px';
-            btn.style.zIndex = '99999';
-
-            btn.style.background = 'rgba(0,0,0,0.5)';
-            btn.style.color = '#fff';
-            btn.style.border = 'none';
-            btn.style.padding = '6px 10px';
-            btn.style.borderRadius = '5px';
-            btn.style.cursor = 'pointer';
-            btn.style.fontSize = '12px';
+            Object.assign(btn.style, {
+                position: 'absolute',
+                top: '6px',
+                left: '6px',
+                zIndex: '99999',
+                background: 'rgba(0,0,0,0.5)',
+                color: '#fff',
+                border: 'none',
+                padding: '6px 10px',
+                borderRadius: '5px',
+                cursor: 'pointer',
+                fontSize: '12px'
+            });
 
             btn.onclick = (e) => {
-
                 e.preventDefault();
                 e.stopPropagation();
-
-                enqueueDownload(() => downloadByGM(imageUrl, filename));
+                enqueueDownload(() => downloadByGM(mediaUrl, filename));
             };
 
-            const wrapper = img.parentElement;
-
-            if (!wrapper) return;
-
-            wrapper.style.position = 'relative';
-
-            wrapper.appendChild(btn);
+            container.style.position = 'relative';
+            container.appendChild(btn);
         });
     }
 
