@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Misskey Media Saver 1.0
+// @name         Misskey Media Saver 1.1
 // @namespace    http://tampermonkey.net/
-// @version      1.0
-// @description  ‰æ‘œ‚Ìƒ`ƒFƒbƒNƒ{ƒbƒNƒXˆêŠ‡•Û‘¶
+// @version      1.1
+// @description  ç”»åƒã®ãƒã‚§ãƒƒã‚¯ãƒœãƒƒã‚¯ã‚¹ä¸€æ‹¬ä¿å­˜
 // @match        https://misskey.io/*
 // @match        https://sushi.ski/*
 // @match        https://misskey.design/*
@@ -15,9 +15,10 @@
     const APP_TITLE = 'Misskey Media Saver';
     const MAX_CONCURRENT_DOWNLOADS = 3;
     let checkedNotes = new Map();
+    let progressBar, progressLabel;
 
     /********************************************************
-     * UI¶¬
+     * UIç”Ÿæˆ
      ********************************************************/
     let uiCreated = false;
     let win, body;
@@ -88,13 +89,38 @@
 
         win.appendChild(body);
 
-        // ƒCƒxƒ“ƒgƒoƒCƒ“ƒh
+        // ãƒ—ãƒ­ã‚°ãƒ¬ã‚¹ãƒãƒ¼UIã®ç”Ÿæˆ
+        const progressContainer = document.createElement('div');
+        Object.assign(progressContainer.style, { padding: '0 8px 8px 8px' });
+
+        progressLabel = document.createElement('div');
+        progressLabel.style.marginBottom = '4px';
+        progressLabel.textContent = ''; // åˆæœŸçŠ¶æ…‹ã¯æ–‡å­—ç„¡ã—
+
+        progressBar = document.createElement('div');
+        Object.assign(progressBar.style, {
+            width: '100%',
+            height: '8px',
+            background: '#fff3',
+            borderRadius: '4px',
+            overflow: 'hidden'
+        });
+        const progressFill = document.createElement('div');
+        progressFill.id = 'mk-progress-fill';
+        Object.assign(progressFill.style, { width: '0%', height: '100%', background: '#4bb8fa' });
+
+        progressBar.appendChild(progressFill);
+        progressContainer.appendChild(progressLabel);
+        progressContainer.appendChild(progressBar);
+        win.appendChild(progressContainer);
+
+        // ã‚¤ãƒ™ãƒ³ãƒˆãƒã‚¤ãƒ³ãƒ‰
         body.querySelector('#mk-on').onclick = () => setAllChecked(true);
         body.querySelector('#mk-off').onclick = () => setAllChecked(false);
         body.querySelector('#mk-dl').onclick = () => downloadChecked();
 
         /**********************
-         * ƒhƒ‰ƒbƒOˆÚ“®
+         * ãƒ‰ãƒ©ãƒƒã‚°ç§»å‹•
          **********************/
         let dragging = false;
         let offsetX = 0;
@@ -123,7 +149,7 @@
     }
 
     /********************************************************
-     * ƒm[ƒgID’ŠoƒƒWƒbƒN
+     * ãƒãƒ¼ãƒˆIDæŠ½å‡ºãƒ­ã‚¸ãƒƒã‚¯
      ********************************************************/
     function findNoteId(el) {
         const note = el.closest('[data-note-id]');
@@ -145,20 +171,20 @@
     }
 
     /********************************************************
-     * ƒ`ƒFƒbƒNƒ{ƒbƒNƒX‚ÌˆêŠ‡‘€ì
+     * ãƒã‚§ãƒƒã‚¯ãƒœãƒƒã‚¯ã‚¹ã®ä¸€æ‹¬æ“ä½œ
      ********************************************************/
     function setAllChecked(state) {
         document.querySelectorAll('input[type="checkbox"][data-mk-cb]').forEach(cb => {
             if (cb.checked !== state) {
                 cb.checked = state;
-                // changeƒCƒxƒ“ƒg‚ğè“®‚Å”­‰Î‚³‚¹‚ÄMap‚ÌXVˆ—‚ğ‘–‚ç‚¹‚é
+                // changeã‚¤ãƒ™ãƒ³ãƒˆã‚’æ‰‹å‹•ã§ç™ºç«ã•ã›ã¦Mapã®æ›´æ–°å‡¦ç†ã‚’èµ°ã‚‰ã›ã‚‹
                 cb.dispatchEvent(new Event('change'));
             }
         });
     }
 
     /********************************************************
-     * API’ÊM & ƒ_ƒEƒ“ƒ[ƒhƒRƒA
+     * APIé€šä¿¡ & ãƒ€ã‚¦ãƒ³ãƒ­ãƒ¼ãƒ‰ã‚³ã‚¢
      ********************************************************/
     async function fetchNoteDetail(noteId) {
         const api = `${location.origin}/api/notes/show`;
@@ -213,9 +239,26 @@
     async function downloadChecked() {
         const noteIds = [...checkedNotes.keys()];
         if (!noteIds.length) {
-            alert('‰æ‘œ‚ª‘I‘ğ‚³‚ê‚Ä‚¢‚Ü‚¹‚ñ');
+            alert('ç”»åƒãŒé¸æŠã•ã‚Œã¦ã„ã¾ã›ã‚“');
             return;
         }
+
+        // ãƒ€ã‚¦ãƒ³ãƒ­ãƒ¼ãƒ‰å¯¾è±¡ã®ç”»åƒã‚’ã‚«ã‚¦ãƒ³ãƒˆ
+        let targetFiles = [];
+        for (const [noteId, urls] of checkedNotes.entries()) {
+            targetFiles.push(...urls);
+        }
+        const totalCount = targetFiles.length;
+        let completedCount = 0;
+
+        // é€²æ—æ›´æ–°ç”¨é–¢æ•°
+        const updateProgress = (isDone = false) => {
+            const percentage = (completedCount / totalCount) * 100;
+            document.getElementById('mk-progress-fill').style.width = `${percentage}%`;
+            progressLabel.textContent = isDone
+                ? `Completed (${completedCount}/${totalCount})`
+                : `Downloading... (${completedCount}/${totalCount})`;
+        };
 
         const limit = createLimiter(MAX_CONCURRENT_DOWNLOADS);
         const tasks = [];
@@ -254,7 +297,12 @@
                     const ext = (f.type.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
                     const filename = `${authorName}_${formattedDate}_${noteId}_${imageCounter}.${ext}`;
 
-                    tasks.push(limit(() => saveBlob(f.url, filename)));
+                    // ã‚¿ã‚¹ã‚¯å®Ÿè¡Œæ™‚ã«å®Œäº†æ•°ã‚’ã‚«ã‚¦ãƒ³ãƒˆã‚¢ãƒƒãƒ—ã—UIæ›´æ–°
+                    tasks.push(limit(async () => {
+                        await saveBlob(f.url, filename);
+                        completedCount++;
+                        updateProgress();
+                    }));
                 }
             } catch (e) {
                 console.error('SAVE FAIL', noteId, e);
@@ -262,10 +310,11 @@
         }
 
         await Promise.all(tasks);
+        updateProgress(true); // å…¨å®Œäº†å¾Œã«Completedè¡¨ç¤º
     }
 
     /********************************************************
-     * ƒ`ƒFƒbƒNƒ{ƒbƒNƒXƒCƒ“ƒWƒFƒNƒVƒ‡ƒ“
+     * ãƒã‚§ãƒƒã‚¯ãƒœãƒƒã‚¯ã‚¹ã‚¤ãƒ³ã‚¸ã‚§ã‚¯ã‚·ãƒ§ãƒ³
      ********************************************************/
     function addCheckboxes() {
         document.querySelectorAll('img').forEach(img => {
@@ -285,7 +334,7 @@
 
             const cb = document.createElement('input');
             cb.type = 'checkbox';
-            cb.dataset.mkCb = '1'; // ˆêŠ‡§Œä—p‚ÌƒJƒXƒ^ƒ€‘®«
+            cb.dataset.mkCb = '1'; // ä¸€æ‹¬åˆ¶å¾¡ç”¨ã®ã‚«ã‚¹ã‚¿ãƒ å±æ€§
             Object.assign(cb.style, {
                 position: 'absolute', top: '6px', left: '6px', zIndex: 99999,
                 width: '20px', height: '20px', cursor: 'pointer'
@@ -316,7 +365,7 @@
     }
 
     /********************************************************
-     * ‰ŠúÀs • ŠÄ‹ƒ‹[ƒv
+     * åˆæœŸå®Ÿè¡Œ ï¼† ç›£è¦–ãƒ«ãƒ¼ãƒ—
      ********************************************************/
     function run() {
         createUI();
@@ -325,11 +374,11 @@
 
     run();
 
-    // DOM•Ï‰»‚ÌŠÄ‹
+    // DOMå¤‰åŒ–ã®ç›£è¦–
     new MutationObserver(run).observe(document.body, { childList: true, subtree: true });
 
     /********************************************************
-     * SPA—p ‰æ–Ê‘JˆÚƒŠƒZƒbƒgƒƒWƒbƒN
+     * SPAç”¨ ç”»é¢é·ç§»æ™‚ãƒªã‚»ãƒƒãƒˆãƒ­ã‚¸ãƒƒã‚¯
      ********************************************************/
     let lastUrl = location.href;
     const pushStateOrg = history.pushState;
@@ -348,9 +397,9 @@
         if (location.href !== lastUrl) {
             lastUrl = location.href;
             checkedNotes = new Map();
-            // ‰æ–Ê‘JˆÚ‚Í‰æ–Êã‚Ì‘Sƒ`ƒFƒbƒNƒ{ƒbƒNƒX‚ÌŒ©‚½–Ú‚àˆê‰ƒŠƒZƒbƒg
+            // ç”»é¢é·ç§»æ™‚ã¯ç”»é¢ä¸Šã®å…¨ãƒã‚§ãƒƒã‚¯ãƒœãƒƒã‚¯ã‚¹ã®è¦‹ãŸç›®ã‚‚ä¸€å¿œãƒªã‚»ãƒƒãƒˆ
             document.querySelectorAll('input[type="checkbox"][data-mk-cb]').forEach(cb => cb.checked = false);
-            console.log('ySaverz‰æ–Ê‘JˆÚ‚ğŒŸ’m‚µ‚½‚½‚ßAƒ`ƒFƒbƒNó‘Ô‚ğƒNƒŠƒA‚µ‚Ü‚µ‚½B', lastUrl);
+            console.log('ã€Saverã€‘ç”»é¢é·ç§»ã‚’æ¤œçŸ¥ã—ãŸãŸã‚ã€ãƒã‚§ãƒƒã‚¯çŠ¶æ…‹ã‚’ã‚¯ãƒªã‚¢ã—ã¾ã—ãŸã€‚', lastUrl);
         }
     }
 
