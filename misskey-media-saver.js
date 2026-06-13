@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Misskey Media Saver 1.2
+// @name         Misskey Media Saver 1.3
 // @namespace    http://tampermonkey.net/
-// @version      1.2
+// @version      1.3
 // @description  メディアのチェックボックス一括保存
 // @match        https://misskey.io/*
 // @match        https://sushi.ski/*
@@ -74,6 +74,8 @@
         body.innerHTML = `
             <button id="mk-on">All Check On</button>
             <button id="mk-off">All Check Off</button>
+            <button id="mk-sel-on">Selection Check On</button>
+            <button id="mk-sel-off">Selection Check Off</button>
             <button id="mk-dl">Download</button>
         `;
         body.querySelectorAll('button').forEach(b => {
@@ -117,6 +119,9 @@
         // イベントバインド
         body.querySelector('#mk-on').onclick = () => setAllChecked(true);
         body.querySelector('#mk-off').onclick = () => setAllChecked(false);
+        // 選択範囲内のチェック操作イベント
+        body.querySelector('#mk-sel-on').onclick = () => setSelectionChecked(true);
+        body.querySelector('#mk-sel-off').onclick = () => setSelectionChecked(false);
         body.querySelector('#mk-dl').onclick = () => downloadChecked();
 
         /**********************
@@ -179,6 +184,22 @@
                 cb.checked = state;
                 // changeイベントを手動で発火させてMapの更新処理を走らせる
                 cb.dispatchEvent(new Event('change'));
+            }
+        });
+    }
+
+    // 選択範囲内のチェックボックスのみを操作する関数
+    function setSelectionChecked(state) {
+        const selection = window.getSelection();
+        if (selection.rangeCount === 0) return;
+        const range = selection.getRangeAt(0);
+        document.querySelectorAll('input[type="checkbox"][data-mk-cb]').forEach(cb => {
+            // チェックボックスが選択範囲内に含まれているか確認
+            if (range.intersectsNode(cb)) {
+                if (cb.checked !== state) {
+                    cb.checked = state;
+                    cb.dispatchEvent(new Event('change'));
+                }
             }
         });
     }
