@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Baraag Media Saver 1.1
+// @name         Baraag Media Saver 1.2
 // @namespace    http://tampermonkey.net/
-// @version      1.1
+// @version      1.2
 // @description  メディア保存 + Spoiler自動解除
 // @match        https://baraag.net/*
 // @grant        GM_download
@@ -163,12 +163,33 @@
     }
 
     /********************************************************
-     * /media 全ON/OFF
+     * /media 全チェックON/OFF
      ********************************************************/
-    function setAll(state) {
+    function setAllChecked(state) {
 
         document.querySelectorAll('.baraag-check')
             .forEach(cb => cb.checked = state);
+    }
+
+    /********************************************************
+     * /media 選択範囲チェックON/OFF
+     ********************************************************/
+    function setSelectionChecked(state) {
+        const selection = window.getSelection();
+        if (selection.rangeCount === 0) return;
+
+        const range = selection.getRangeAt(0);
+
+        document.querySelectorAll('.media-gallery__item').forEach(item => {
+            // 要素が選択範囲内にあるか（開始地点と終了地点を比較）
+            if (range.comparePoint(item, 0) === 0 ||
+                (range.startContainer.contains(item) || item.contains(range.startContainer)) ||
+                (range.endContainer.contains(item) || item.contains(range.endContainer))) {
+
+                const cb = item.querySelector('.baraag-check');
+                if (cb) cb.checked = state;
+            }
+        });
     }
 
     /********************************************************
@@ -228,7 +249,7 @@
 
         const items = [...document.querySelectorAll('.media-gallery__item')];
         const targetItems = items.filter(item => item.querySelector('.baraag-check')?.checked);
-        
+
         if (!targetItems.length) {
             alert('メディアが選択されていません');
             return;
@@ -241,8 +262,8 @@
         const updateProgress = (isDone = false) => {
             const percentage = (completedCount / totalCount) * 100;
             document.getElementById('baraag-progress-fill').style.width = `${percentage}%`;
-            progressLabel.textContent = isDone 
-                ? `Completed (${completedCount}/${totalCount})` 
+            progressLabel.textContent = isDone
+                ? `Completed (${completedCount}/${totalCount})`
                 : `Downloading... (${completedCount}/${totalCount})`;
         };
 
@@ -469,6 +490,8 @@
         body.innerHTML = `
             <button id="on">All Check On</button>
             <button id="off">All Check Off</button>
+            <button id="sel-on">Selection Check On</button>
+            <button id="sel-off">Selection Check Off</button>
             <button id="dl">Download</button>
         `;
         body.querySelectorAll('button').forEach(b => {
@@ -505,15 +528,13 @@
         progressContainer.appendChild(progressLabel);
         progressContainer.appendChild(progressBar);
         win.appendChild(progressContainer);
-        
-        body.querySelector('#on').onclick =
-            () => setAll(true);
 
-        body.querySelector('#off').onclick =
-            () => setAll(false);
-
-        body.querySelector('#dl').onclick =
-            () => downloadChecked();
+        // イベントバインド
+        body.querySelector('#on').onclick = () => setAllChecked(true);
+        body.querySelector('#off').onclick = () => setAllChecked(false);
+        body.querySelector('#sel-on').onclick = () => setSelectionChecked(true);
+        body.querySelector('#sel-off').onclick = () => setSelectionChecked(false);
+        body.querySelector('#dl').onclick = () => downloadChecked();
 
         /**********************
          * Drag
