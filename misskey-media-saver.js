@@ -1,9 +1,10 @@
 // ==UserScript==
-// @name         Misskey Media Saver 1.3
+// @name         Misskey Media Saver 1.4
 // @namespace    http://tampermonkey.net/
-// @version      1.3
+// @version      1.4
 // @description  メディアのチェックボックス一括保存
 // @match        https://misskey.io/*
+// @match        https://misskey.art/*
 // @match        https://sushi.ski/*
 // @match        https://misskey.design/*
 // @grant        none
@@ -302,7 +303,7 @@
 
                 for (let i = 0; i < files.length; i++) {
                     const f = files[i];
-                    
+
                     // imageまたはvideoを対象にする
                     const isImage = f.type?.startsWith('image/');
                     const isVideo = f.type?.startsWith('video/');
