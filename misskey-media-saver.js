@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Misskey Media Saver 1.4
+// @name         Misskey Media Saver 1.5
 // @namespace    http://tampermonkey.net/
-// @version      1.4
+// @version      1.5
 // @description  メディアのチェックボックス一括保存
 // @match        https://misskey.io/*
 // @match        https://misskey.art/*
@@ -15,8 +15,14 @@
 
     const APP_TITLE = 'Misskey Media Saver';
     const MAX_CONCURRENT_DOWNLOADS = 3;
+    const DRAG_THRESHOLD_PX = 6;      // これ以上動いたらクリックではなく囲み選択とみなす
+    const AUTO_SCROLL_EDGE_PX = 50;   // 表示領域の上下端からこの範囲に入ると自動スクロール
+    const AUTO_SCROLL_STEP_PX = 15;
     let checkedNotes = new Map();
-    let progressBar, progressLabel;
+    const checkboxInfo = new WeakMap(); // チェックボックス → { noteId, img }
+    let lastClicked = null; // Shift+クリックの範囲選択の起点
+    let marquee = null;     // 囲み選択中の状態
+    let progressBar, progressLabel, downloadButton;
 
     /********************************************************
      * UI生成
@@ -75,9 +81,8 @@
         body.innerHTML = `
             <button id="mk-on">All Check On</button>
             <button id="mk-off">All Check Off</button>
-            <button id="mk-sel-on">Selection Check On</button>
-            <button id="mk-sel-off">Selection Check Off</button>
-            <button id="mk-dl">Download</button>
+            <div id="mk-hint">ドラッグ: 囲んで選択<br>Ctrl+ドラッグ: 囲んで解除<br>Shift+クリック: 間を選択</div>
+            <button id="mk-dl">Download (0)</button>
         `;
         body.querySelectorAll('button').forEach(b => {
             Object.assign(b.style, {
@@ -89,6 +94,9 @@
                 color: '#fff'
             });
         });
+
+        Object.assign(body.querySelector('#mk-hint').style, { fontSize: '11px', lineHeight: '1.4', userSelect: 'none' });
+        downloadButton = body.querySelector('#mk-dl');
 
         win.appendChild(body);
 
@@ -120,9 +128,6 @@
         // イベントバインド
         body.querySelector('#mk-on').onclick = () => setAllChecked(true);
         body.querySelector('#mk-off').onclick = () => setAllChecked(false);
-        // 選択範囲内のチェック操作イベント
-        body.querySelector('#mk-sel-on').onclick = () => setSelectionChecked(true);
-        body.querySelector('#mk-sel-off').onclick = () => setSelectionChecked(false);
         body.querySelector('#mk-dl').onclick = () => downloadChecked();
 
         /**********************
@@ -177,32 +182,53 @@
     }
 
     /********************************************************
-     * チェックボックスの一括操作
+     * チェック状態の管理
      ********************************************************/
-    function setAllChecked(state) {
-        document.querySelectorAll('input[type="checkbox"][data-mk-cb]').forEach(cb => {
-            if (cb.checked !== state) {
-                cb.checked = state;
-                // changeイベントを手動で発火させてMapの更新処理を走らせる
-                cb.dispatchEvent(new Event('change'));
-            }
-        });
+    function getCheckboxes() {
+        return [...document.querySelectorAll('input[type="checkbox"][data-mk-cb]')];
     }
 
-    // 選択範囲内のチェックボックスのみを操作する関数
-    function setSelectionChecked(state) {
-        const selection = window.getSelection();
-        if (selection.rangeCount === 0) return;
-        const range = selection.getRangeAt(0);
-        document.querySelectorAll('input[type="checkbox"][data-mk-cb]').forEach(cb => {
-            // チェックボックスが選択範囲内に含まれているか確認
-            if (range.intersectsNode(cb)) {
-                if (cb.checked !== state) {
-                    cb.checked = state;
-                    cb.dispatchEvent(new Event('change'));
-                }
-            }
+    function isChecked(cb) {
+        const { noteId, img } = checkboxInfo.get(cb);
+        return checkedNotes.get(noteId)?.includes(img.src) ?? false;
+    }
+
+    function setChecked(cb, state) {
+        const { noteId, img } = checkboxInfo.get(cb);
+        const urls = (checkedNotes.get(noteId) || []).filter(src => src !== img.src);
+        if (state) urls.push(img.src);
+        if (urls.length) checkedNotes.set(noteId, urls);
+        else checkedNotes.delete(noteId);
+    }
+
+    // チェックボックスと枠線を選択状態に合わせる
+    function refresh() {
+        getCheckboxes().forEach(cb => {
+            // 囲み選択中は、離したときの結果を先に表示する
+            const checked = marquee?.hits.has(cb) ? marquee.state : isChecked(cb);
+            const { img } = checkboxInfo.get(cb);
+            cb.checked = checked;
+            img.style.outline = checked ? '3px solid #4c8bf5' : '';
+            img.style.outlineOffset = checked ? '-3px' : '';
         });
+
+        let count = 0;
+        checkedNotes.forEach(urls => { count += urls.length; });
+        downloadButton.textContent = `Download (${count})`;
+    }
+
+    function setAllChecked(state) {
+        getCheckboxes().forEach(cb => setChecked(cb, state));
+        refresh();
+    }
+
+    // 2つの間にあるチェックボックス（両端を含む）。起点がなければクリックした1つだけ
+    function getCheckboxesBetween(from, to) {
+        const all = getCheckboxes();
+        const a = all.indexOf(from);
+        const b = all.indexOf(to);
+        if (a < 0) return [to];
+        return all.slice(Math.min(a, b), Math.max(a, b) + 1);
     }
 
     /********************************************************
@@ -342,11 +368,22 @@
     /********************************************************
      * チェックボックスインジェクション
      ********************************************************/
+    // アイコン・絵文字・リンクのプレビューなど、添付画像ではないものを除く
+    function isAttachedImage(img) {
+        // アイコンと、その上に重なる飾り（プロフィールへのリンク内、または span._noSelect 内にある）
+        if (img.closest('a[href^="/@"], span._noSelect')) return false;
+        // URLのプレビュー
+        if (img.closest('a[rel~="nofollow"]')) return false;
+        // 絵文字（:name: 形式のaltを持つもの、またはURLで判別できるもの）
+        if (/^:[^:\s]+:$/.test(img.alt)) return false;
+        return !/\/avatar\/|\/emoji\/|[?&]emoji=1|\/twemoji\/|\/fluent-emoji/.test(img.src);
+    }
+
     function addCheckboxes() {
         document.querySelectorAll('img').forEach(img => {
             if (img.dataset.mk) return;
             if (img.width < 80 || img.height < 80) return;
-            if (img.src.includes('/emoji/') || img.src.includes('/avatar/')) return;
+            if (!isAttachedImage(img)) return;
 
             const noteId = findNoteId(img);
             if (!noteId) return;
@@ -354,6 +391,7 @@
             img.dataset.mk = '1';
 
             const wrap = document.createElement('div');
+            wrap.dataset.mkWrap = '1';
             Object.assign(wrap.style, { position: 'relative', display: 'inline-block' });
             img.parentNode.insertBefore(wrap, img);
             wrap.appendChild(img);
@@ -369,24 +407,176 @@
             ['mousedown', 'mouseup', 'pointerdown'].forEach(ev => {
                 cb.addEventListener(ev, e => { e.stopPropagation(); }, true);
             });
-            cb.addEventListener('click', e => { e.stopPropagation(); }, true);
-            wrap.appendChild(cb);
-
-            cb.addEventListener('change', () => {
-                let urls = checkedNotes.get(noteId) || [];
-                if (cb.checked) {
-                    if (!urls.includes(img.src)) urls.push(img.src);
-                    checkedNotes.set(noteId, urls);
-                    img.style.outline = '3px solid #4c8bf5';
-                    img.style.outlineOffset = '-3px';
-                } else {
-                    urls = urls.filter(src => src !== img.src);
-                    if (urls.length === 0) checkedNotes.delete(noteId);
-                    else checkedNotes.set(noteId, urls);
-                    img.style.outline = '';
-                    img.style.outlineOffset = '';
-                }
+            // Shift+クリックで文字選択が始まるのを防ぐ
+            cb.addEventListener('mousedown', e => {
+                if (e.shiftKey) e.preventDefault();
             });
+            cb.addEventListener('click', e => {
+                e.stopPropagation();
+                const targets = e.shiftKey ? getCheckboxesBetween(lastClicked, cb) : [cb];
+                const state = cb.checked;
+                targets.forEach(target => setChecked(target, state));
+                lastClicked = cb;
+                refresh();
+            });
+            checkboxInfo.set(cb, { noteId, img });
+            wrap.appendChild(cb);
+        });
+    }
+
+    /********************************************************
+     * 囲み選択（ドラッグで選択、Ctrl+ドラッグで解除、Escで中止）
+     ********************************************************/
+    function canStartMarquee(target) {
+        if (!(target instanceof Element) || target.closest('[data-mk-cb], #misskey-tools-window')) return false;
+        if (target.closest('[data-mk-wrap]')) return true;
+        // ファイル一覧のタイル、またはタイルの隙間
+        const grid = target.closest('a[href*="/notes/"]')?.parentElement ?? target;
+        return [...grid.children].some(el => el.matches('a[href*="/notes/"]') && el.querySelector('[data-mk-cb]'));
+    }
+
+    // Misskeyはページ全体ではなく内側の要素がスクロールする
+    function findScroller(el) {
+        for (let e = el; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+            if (/auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight) return e;
+        }
+        return document.scrollingElement;
+    }
+
+    function getViewRange(scroller) {
+        if (scroller === document.scrollingElement) return { top: 0, bottom: window.innerHeight };
+        const r = scroller.getBoundingClientRect();
+        return { top: Math.max(r.top, 0), bottom: Math.min(r.bottom, window.innerHeight) };
+    }
+
+    function startMarquee() {
+        marquee.active = true;
+        marquee.box = document.createElement('div');
+        Object.assign(marquee.box.style, {
+            position: 'fixed',
+            zIndex: '999998',
+            pointerEvents: 'none',
+            boxSizing: 'border-box',
+            border: `1px solid ${marquee.state ? '#4c8bf5' : '#f55c4c'}`,
+            background: marquee.state ? '#4c8bf533' : '#f55c4c33'
+        });
+        document.body.appendChild(marquee.box);
+        marquee.scrollTimer = setInterval(() => {
+            const { scroller, clientY } = marquee;
+            const view = getViewRange(scroller);
+            if (clientY < view.top + AUTO_SCROLL_EDGE_PX) scroller.scrollBy({ top: -AUTO_SCROLL_STEP_PX, behavior: 'instant' });
+            else if (clientY > view.bottom - AUTO_SCROLL_EDGE_PX) scroller.scrollBy({ top: AUTO_SCROLL_STEP_PX, behavior: 'instant' });
+            updateMarquee();
+        }, 16);
+    }
+
+    function updateMarquee() {
+        // スクロールしてもずれないよう、スクロール量を足した座標で比べる
+        const { scrollLeft, scrollTop } = marquee.scroller;
+        const x = marquee.clientX + scrollLeft;
+        const y = marquee.clientY + scrollTop;
+        const left = Math.min(x, marquee.startX);
+        const right = Math.max(x, marquee.startX);
+        const top = Math.min(y, marquee.startY);
+        const bottom = Math.max(y, marquee.startY);
+
+        Object.assign(marquee.box.style, {
+            left: `${left - scrollLeft}px`,
+            top: `${top - scrollTop}px`,
+            width: `${right - left}px`,
+            height: `${bottom - top}px`
+        });
+
+        marquee.hits.clear();
+        getCheckboxes().forEach(cb => {
+            const r = cb.parentElement.getBoundingClientRect();
+            if (r.left + scrollLeft < right && r.right + scrollLeft > left &&
+                r.top + scrollTop < bottom && r.bottom + scrollTop > top) marquee.hits.add(cb);
+        });
+        refresh();
+    }
+
+    function endMarquee(commit) {
+        const { active, box, scrollTimer, hits, state } = marquee;
+        marquee = null;
+        if (!active) return;
+
+        clearInterval(scrollTimer);
+        box.remove();
+        if (commit) hits.forEach(cb => setChecked(cb, state));
+        refresh();
+    }
+
+    let suppressClick = false;
+
+    function enableMarquee() {
+        window.addEventListener('mousedown', e => {
+            suppressClick = false;
+            if (marquee) endMarquee(false);
+            if (e.button !== 0 || e.shiftKey || !canStartMarquee(e.target)) return;
+            const scroller = findScroller(e.target);
+            marquee = {
+                active: false,
+                state: !e.ctrlKey,
+                scroller,
+                startX: e.clientX + scroller.scrollLeft,
+                startY: e.clientY + scroller.scrollTop,
+                clientX: e.clientX,
+                clientY: e.clientY,
+                hits: new Set()
+            };
+        }, true);
+
+        window.addEventListener('mousemove', e => {
+            if (!marquee) return;
+            if (!(e.buttons & 1)) {
+                endMarquee(false);
+                return;
+            }
+            marquee.clientX = e.clientX;
+            marquee.clientY = e.clientY;
+            if (!marquee.active) {
+                const dx = e.clientX + marquee.scroller.scrollLeft - marquee.startX;
+                const dy = e.clientY + marquee.scroller.scrollTop - marquee.startY;
+                if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
+                startMarquee();
+            }
+            updateMarquee();
+        }, true);
+
+        window.addEventListener('mouseup', e => {
+            if (!marquee || e.button !== 0) return;
+            suppressClick = marquee.active;
+            endMarquee(true);
+            // clickが発生しなかった場合に、次の操作を巻き込まないようにする
+            setTimeout(() => { suppressClick = false; }, 0);
+        }, true);
+
+        // ドラッグ直後のクリックでノートや画像が開くのを防ぐ
+        window.addEventListener('click', e => {
+            if (!suppressClick) return;
+            suppressClick = false;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+
+        window.addEventListener('keydown', e => {
+            if (e.key !== 'Escape' || !marquee?.active) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            endMarquee(false);
+            suppressClick = true;
+        }, true);
+
+        // ブラウザ標準の画像ドラッグと文字選択を止める
+        ['dragstart', 'selectstart'].forEach(ev => {
+            window.addEventListener(ev, e => {
+                if (marquee) e.preventDefault();
+            }, true);
+        });
+
+        window.addEventListener('blur', () => {
+            if (marquee) endMarquee(false);
         });
     }
 
@@ -399,6 +589,7 @@
     }
 
     run();
+    enableMarquee();
 
     // DOM変化の監視
     new MutationObserver(run).observe(document.body, { childList: true, subtree: true });
@@ -422,9 +613,11 @@
     function checkUrlChange() {
         if (location.href !== lastUrl) {
             lastUrl = location.href;
+            if (marquee) endMarquee(false);
             checkedNotes = new Map();
-            // 画面遷移時は画面上の全チェックボックスの見た目も一応リセット
-            document.querySelectorAll('input[type="checkbox"][data-mk-cb]').forEach(cb => cb.checked = false);
+            lastClicked = null;
+            // 画面上のチェックボックスと枠線の見た目もリセット
+            refresh();
             console.log('【Saver】画面遷移を検知したため、チェック状態をクリアしました。', lastUrl);
         }
     }
