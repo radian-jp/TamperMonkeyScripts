@@ -10,7 +10,7 @@
 // ==/UserScript==
 
 // 選択・ダウンロード・操作パネルの共通処理は media-saver-core.js にある
-/* global MediaSaver */
+/* global MediaSaver, BigInt */
 
 (function () {
     'use strict';
