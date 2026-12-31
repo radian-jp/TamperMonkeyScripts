@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         X Media Saver 2.0
+// @name         X Media Saver 2.1
 // @namespace    http://tampermonkey.net/
-// @version      2.0
+// @version      2.1
 // @description  Xのメディア欄の画像を選択して一括保存
 // @match        https://x.com/*
 // @require      https://raw.githubusercontent.com/radian-jp/TamperMonkeyScripts/main/media-saver-core.js?v=2.0
@@ -14,8 +14,6 @@
 
 (function () {
     'use strict';
-
-    const { formatDate } = MediaSaver;
 
     function downloadByGM(url, name) {
         return new Promise((resolve, reject) => {
@@ -71,12 +69,8 @@
                 const url = new URL(item.src);
                 const ext = url.searchParams.get('format') || 'jpg';
                 url.search = `?format=${ext}&name=orig`; // 原寸
-                // 投稿日は投稿IDに含まれる時刻から計算する
-                const date = new Date(Number((BigInt(item.statusId) >> 22n) + 1288834974657n));
-                return downloadByGM(
-                    url.href,
-                    `${item.username}_${formatDate(date)}_${item.statusId}_${item.number}.${ext}`
-                );
+                // 拡張機能 Twitter Image Downloader と同じ命名（番号は0始まり）
+                return downloadByGM(url.href, `${item.username}-${item.statusId}-${item.number - 1}.${ext}`);
             };
         }
     };

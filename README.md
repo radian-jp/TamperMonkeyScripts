@@ -45,11 +45,14 @@ Xでは `https://x.com/ユーザー名/media?filter=photo` を開くと、画像
 - 保存中は「Download」が「Cancel」に変わり、押すと中止できます。
 - 複数ファイルのダウンロードの許可をブラウザに求められたら、許可してください。
 
-ファイル名は `ユーザー名_投稿日_投稿ID_番号.拡張子` です。
+ファイル名はサイトごとに次の形式です。
 
-```
-username_2026-12-16_1234567890123456789_1.jpg
-```
+| サイト | 形式 | 例 |
+|---|---|---|
+| X | `ユーザー名-投稿ID-番号.拡張子`（番号は0から） | `username-1234567890123456789-0.jpg` |
+| Misskey | `ユーザー名_投稿日_ノートID_番号.拡張子`（番号は1から） | `username_2026-12-16_abcdefghijklmnop_1.webp` |
+
+Xの形式は、拡張機能 [Twitter Image Downloader](https://chromewebstore.google.com/detail/twitter-image-downloader/ljfafhkjifmbnflpbpeoepeponlkodel) に合わせています。
 
 ### 制限
 
